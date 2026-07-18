@@ -47,13 +47,11 @@ pip install -r requirements.txt
 
 ## Usage
 
-Run the analyzer with Python:
+Run the Streamlit app:
 
 ```bash
-python main.py --url https://example.com
+streamlit run security_headers.py
 ```
-
-> If your entry-point file has a different name, replace `main.py` accordingly.
 
 ## Example Output
 
