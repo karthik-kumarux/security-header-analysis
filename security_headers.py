@@ -7,9 +7,12 @@ import streamlit as st
 from network_security import (
     ALLOWLIST_ENV,
     DEMO_SCAN_LIMITER,
+    DESTINATION_POLICY_ENV,
     DestinationError,
+    DestinationPolicy,
     fetch_headers,
     parse_allowlist,
+    parse_destination_policy,
 )
 
 
@@ -31,14 +34,11 @@ RECOGNIZED_VALUES = {
 }
 
 
-def approved_hosts():
-    configured = os.environ.get(ALLOWLIST_ENV)
-    if configured is None:
-        try:
-            configured = st.secrets.get(ALLOWLIST_ENV, "")
-        except FileNotFoundError:
-            configured = ""
-    return parse_allowlist(configured)
+def configured_value(name, default):
+    try:
+        return st.secrets[name]
+    except (FileNotFoundError, KeyError):
+        return os.environ.get(name, default)
 
 
 def header_rows(headers):
@@ -61,15 +61,20 @@ def header_rows(headers):
 def main():
     st.set_page_config(page_title="Security Header Analyzer", page_icon="🔒")
     st.title("Security Header Analyzer")
-    st.caption("Inspect the security headers returned by one approved HTTPS URL.")
+    st.caption("Inspect the security headers returned by one HTTPS URL.")
 
     try:
-        hosts = approved_hosts()
+        policy = parse_destination_policy(
+            configured_value(DESTINATION_POLICY_ENV, DestinationPolicy.ALLOWLIST.value)
+        )
+        hosts = None
+        if policy is DestinationPolicy.ALLOWLIST:
+            hosts = parse_allowlist(configured_value(ALLOWLIST_ENV, ""))
+            if not hosts:
+                st.info("Scanning is unavailable until the app owner configures an approved hostname.")
+                return
     except DestinationError as error:
         st.warning(str(error))
-        return
-    if not hosts:
-        st.info("Scanning is unavailable until the app owner configures an approved hostname.")
         return
 
     with st.form("header_check"):
@@ -82,7 +87,9 @@ def main():
         return
 
     with st.spinner("Checking response headers…"):
-        result = fetch_headers(url.strip(), allowed_hosts=hosts, limiter=DEMO_SCAN_LIMITER)
+        result = fetch_headers(
+            url.strip(), destination_policy=policy, allowed_hosts=hosts, limiter=DEMO_SCAN_LIMITER
+        )
     if result["error"]:
         st.error(result["error"])
         return

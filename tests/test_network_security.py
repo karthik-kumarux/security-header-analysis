@@ -10,6 +10,7 @@ import network_security
 
 
 HOST = "approved.example"
+PUBLIC_HOST = "public.example"
 PUBLIC_IPV4 = "93.184.216.34"
 PUBLIC_IPV6 = "2600::1"
 
@@ -95,6 +96,34 @@ class FetchHeadersTests(unittest.TestCase):
         )
         self.raw_socket.connect.assert_called_once_with((PUBLIC_IPV6, 443, 0, 0))
 
+    def test_public_policy_dials_unlisted_hostname_at_vetted_ipv4_address(self):
+        report = network_security.fetch_headers(
+            f"https://{PUBLIC_HOST}/docs",
+            destination_policy=network_security.DestinationPolicy.PUBLIC,
+            allowed_hosts=frozenset(),
+        )
+
+        self.assertIsNone(report["error"])
+        self.assertEqual(report["status_code"], 200)
+        self.resolver.assert_called_once_with(
+            f"{PUBLIC_HOST}.", 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+        )
+        self.raw_socket.connect.assert_called_once_with((PUBLIC_IPV4, 443))
+        context, _ = self.wrap_socket.call_args.args
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertEqual(self.wrap_socket.call_args.kwargs, {"server_hostname": PUBLIC_HOST})
+        self.assertIn(f"Host: {PUBLIC_HOST}\r\n".encode(), self.tls_socket.sendall.call_args.args[0])
+
+    def test_public_policy_connects_over_ipv6_without_allowlist_configuration(self):
+        self.resolver.return_value = [dns_answer(PUBLIC_IPV6, socket.AF_INET6)]
+        with patch.dict(os.environ, {network_security.ALLOWLIST_ENV: ""}):
+            report = network_security.fetch_headers(
+                PUBLIC_HOST, destination_policy=network_security.DestinationPolicy.PUBLIC
+            )
+        self.assertIsNone(report["error"])
+        self.raw_socket.connect.assert_called_once_with((PUBLIC_IPV6, 443, 0, 0))
+
     def test_bare_hostname_with_absolute_url_in_query(self):
         report = network_security.fetch_headers(f"{HOST}/docs?url=https://example.test/")
         self.assertIsNone(report["error"])
@@ -128,6 +157,30 @@ class FetchHeadersTests(unittest.TestCase):
     def test_explicit_allowlist_configuration_overrides_environment(self):
         report = network_security.fetch_headers(HOST, allowed_hosts=frozenset())
         self.assertEqual(report["error"], "No scan destinations are configured.")
+        self.resolver.assert_not_called()
+        self.socket_factory.assert_not_called()
+
+    def test_invalid_destination_policy_fails_closed(self):
+        for policy in ("", "all"):
+            with self.subTest(policy=policy):
+                report = network_security.fetch_headers(HOST, destination_policy=policy)
+                self.assertIn("Set SHA_DESTINATION_POLICY", report["error"])
+        self.resolver.assert_not_called()
+        self.socket_factory.assert_not_called()
+
+    def test_public_policy_keeps_url_restrictions(self):
+        for url in (
+            f"http://{PUBLIC_HOST}/",
+            f"https://{PUBLIC_HOST}:8443/",
+            f"https://user@{PUBLIC_HOST}/",
+            "https://127.0.0.1/",
+            "https://[::1]/",
+        ):
+            with self.subTest(url=url):
+                report = network_security.fetch_headers(
+                    url, destination_policy=network_security.DestinationPolicy.PUBLIC
+                )
+                self.assertIsNotNone(report["error"])
         self.resolver.assert_not_called()
         self.socket_factory.assert_not_called()
 
@@ -174,12 +227,17 @@ class FetchHeadersTests(unittest.TestCase):
 
     def test_nonpublic_dns_results_are_rejected_before_dialing(self):
         addresses = (
+            ("0.0.0.0", socket.AF_INET),
             ("10.0.0.1", socket.AF_INET),
+            ("100.64.0.1", socket.AF_INET),
             ("127.0.0.1", socket.AF_INET),
+            ("168.63.129.16", socket.AF_INET),
             ("169.254.1.1", socket.AF_INET),
             ("192.0.0.10", socket.AF_INET),
+            ("198.18.0.1", socket.AF_INET),
             ("240.0.0.1", socket.AF_INET),
             ("224.0.0.1", socket.AF_INET),
+            ("::", socket.AF_INET6),
             ("::1", socket.AF_INET6),
             ("fc00::1", socket.AF_INET6),
             ("fe80::1", socket.AF_INET6),
@@ -188,17 +246,20 @@ class FetchHeadersTests(unittest.TestCase):
             ("::ffff:127.0.0.1", socket.AF_INET6),
         )
         for address, family in addresses:
-            with self.subTest(address=address):
-                self.resolver.return_value = [dns_answer(PUBLIC_IPV4), dns_answer(address, family)]
-                self.assertEqual(
-                    network_security.fetch_headers(HOST)["error"],
-                    "The destination did not resolve to a public address.",
-                )
+            for policy in network_security.DestinationPolicy:
+                with self.subTest(address=address, policy=policy):
+                    self.resolver.return_value = [dns_answer(PUBLIC_IPV4), dns_answer(address, family)]
+                    self.assertEqual(
+                        network_security.fetch_headers(HOST, destination_policy=policy)["error"],
+                        "The destination did not resolve to a public address.",
+                    )
         self.socket_factory.assert_not_called()
 
     def test_redirect_response_never_initiates_another_request(self):
         self.respond(b"302 Found", b"Location: https://another.example/\r\n")
-        report = network_security.fetch_headers(HOST)
+        report = network_security.fetch_headers(
+            PUBLIC_HOST, destination_policy=network_security.DestinationPolicy.PUBLIC
+        )
         self.assertIsNone(report["error"])
         self.assertEqual(report["status_code"], 302)
         self.assertEqual(report["redirect_chain"], [])

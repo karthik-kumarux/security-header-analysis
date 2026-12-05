@@ -1,4 +1,4 @@
-"""Allowlisted, header-only HTTPS requests for the restricted demo."""
+"""Header-only HTTPS requests with a public-destination policy."""
 
 import http.client
 import io
@@ -9,24 +9,40 @@ import socket
 import ssl
 import time
 from contextlib import contextmanager, nullcontext
+from enum import Enum
 from threading import Lock
 from urllib.parse import quote, urlsplit, urlunsplit
 
 
 ALLOWLIST_ENV = "SHA_ALLOWED_HOSTS"
+DESTINATION_POLICY_ENV = "SHA_DESTINATION_POLICY"
 HTTPS_PORT = 443
 MAX_RESPONSE_HEADER_BYTES = 64 * 1024
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 ABSOLUTE_URL = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 INVALID_ESCAPE = re.compile(r"%(?![a-f0-9]{2})", re.IGNORECASE)
-# Reject special-use ranges whose classification differs across Python versions.
-IPV4_SPECIAL = tuple(map(ipaddress.ip_network, ("192.0.0.0/24", "192.88.99.0/24")))
+# Cover version-dependent special-use ranges and Azure's platform virtual IP.
+IPV4_SPECIAL = tuple(
+    map(ipaddress.ip_network, ("192.0.0.0/24", "192.88.99.0/24", "168.63.129.16/32"))
+)
 IPV6_GLOBAL_UNICAST = ipaddress.ip_network("2000::/3")
 IPV6_SPECIAL = tuple(map(ipaddress.ip_network, ("2001::/23", "2002::/16", "3fff::/20")))
 
 
 class DestinationError(ValueError):
     """A safe diagnostic for a URL or destination rejected by policy."""
+
+
+class DestinationPolicy(str, Enum):
+    ALLOWLIST = "allowlist"
+    PUBLIC = "public"
+
+
+def parse_destination_policy(configured: object) -> DestinationPolicy:
+    try:
+        return DestinationPolicy(configured)
+    except ValueError as error:
+        raise DestinationError("Set SHA_DESTINATION_POLICY to 'allowlist' or 'public'.") from error
 
 
 class ScanLimiter:
@@ -76,7 +92,7 @@ def parse_allowlist(configured: str) -> frozenset[str]:
         raise DestinationError("Approved destinations are not configured correctly.") from error
 
 
-def _validated_target(url, allowed_hosts):
+def _validated_target(url):
     if len(url) > 4096 or any(
         char.isspace() or ord(char) < 32 or ord(char) == 127 or char == "\\"
         for char in url
@@ -100,11 +116,6 @@ def _validated_target(url, allowed_hosts):
         query = quote(parsed.query, safe="/%?:@!$&'()*+,;=[]")
     except ValueError as error:
         raise DestinationError("Enter a valid HTTPS URL on port 443 without credentials.") from error
-
-    if not allowed_hosts:
-        raise DestinationError("No scan destinations are configured.")
-    if hostname not in allowed_hosts:
-        raise DestinationError("That hostname is not an approved scan destination.")
 
     request_target = urlunsplit(("", "", path, query, ""))
     normalized_url = urlunsplit(("https", hostname, path, query, ""))
@@ -228,6 +239,7 @@ def fetch_headers(
     url: str,
     timeout: int = 10,
     *,
+    destination_policy: DestinationPolicy = DestinationPolicy.ALLOWLIST,
     allowed_hosts: frozenset[str] | None = None,
     limiter: ScanLimiter | None = None,
 ) -> dict:
@@ -242,9 +254,15 @@ def fetch_headers(
 
     started = time.monotonic()
     try:
-        if allowed_hosts is None:
-            allowed_hosts = parse_allowlist(os.environ.get(ALLOWLIST_ENV, ""))
-        hostname, request_target, result["url"] = _validated_target(url, allowed_hosts)
+        policy = parse_destination_policy(destination_policy)
+        hostname, request_target, result["url"] = _validated_target(url)
+        if policy is DestinationPolicy.ALLOWLIST:
+            if allowed_hosts is None:
+                allowed_hosts = parse_allowlist(os.environ.get(ALLOWLIST_ENV, ""))
+            if not allowed_hosts:
+                raise DestinationError("No scan destinations are configured.")
+            if hostname not in allowed_hosts:
+                raise DestinationError("That hostname is not an approved scan destination.")
         with (limiter.reserve() if limiter is not None else nullcontext()):
             endpoints = _resolve_destination(hostname)
             connection = _PinnedHTTPSConnection(hostname, endpoints, timeout)
