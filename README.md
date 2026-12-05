@@ -1,87 +1,48 @@
-# Security Header Analysis
+# Security Header Analyzer
 
-A Python-based tool to analyze HTTP security headers for websites and APIs. This project helps identify missing or misconfigured headers that are important for improving web application security posture.
+Inspect the security headers returned by one approved HTTPS URL. The app shows the HTTP status and the observed header values. It checks selected values for X-Content-Type-Options and X-Frame-Options. Header requirements vary by site and response type.
 
-## Features
+The table covers CSP, HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy, Cache-Control, COOP, CORP, and COEP.
 
-- Checks common HTTP security headers
-- Highlights missing headers
-- Flags weak or potentially insecure configurations
-- Simple Python implementation, easy to extend
+## Run locally
 
-## Security Headers Covered
+Use Python 3.11 and install the dependency:
 
-Typical headers analyzed include:
+```powershell
+python -m pip install -r requirements.txt
+$env:SHA_ALLOWED_HOSTS = "your-site.example"
+python -m streamlit run security_headers.py
+```
 
-- `Strict-Transport-Security`
-- `Content-Security-Policy`
-- `X-Content-Type-Options`
-- `X-Frame-Options`
-- `Referrer-Policy`
-- `Permissions-Policy`
-- `Cross-Origin-Opener-Policy`
-- `Cross-Origin-Resource-Policy`
-- `Cross-Origin-Embedder-Policy`
+On macOS or Linux, use `export SHA_ALLOWED_HOSTS="your-site.example"` before starting the app.
 
-## Installation
+Replace the example hostname with a site you own or have permission to check. Configure multiple exact hostnames with a comma-separated list. The app leaves scanning unavailable when the allowlist is empty.
 
-1. Clone the repository:
+## Streamlit Community Cloud
+
+Select this repository, the approved release branch, `security_headers.py` as the entry point, and Python 3.11.
+
+In the app's Secrets settings, add the approved hostname at the top level:
+
+```toml
+SHA_ALLOWED_HOSTS = "your-site.example"
+```
+
+Before sharing the app, check one approved HTTPS URL and verify that the app rejects an unapproved hostname. A redirect produces an observation of the redirect response itself.
+
+The app uses direct, TLS-verified connections and limits response headers to 64 KiB. DNS lookup timing is controlled by the operating system. The connection and response-header deadlines apply after DNS resolution. Each app process admits one check at a time with a three-second minimum interval between starts. Results are displayed on screen without persistent scan history.
+
+## Tests
 
 ```bash
-git clone https://github.com/karthik-kumarux/security-header-analysis.git
-cd security-header-analysis
+python -m unittest discover -s tests -v
 ```
 
-2. (Optional) Create and activate a virtual environment:
-
-```bash
-python -m venv .venv
-source .venv/bin/activate   # On Windows: .venv\Scripts\activate
-```
-
-3. Install dependencies (if any):
-
-```bash
-pip install -r requirements.txt
-```
-
-## Usage
-
-Run the Streamlit app:
-
-```bash
-streamlit run security_headers.py
-```
-
-## Example Output
-
-```text
-Analyzing: https://example.com
-
-[OK] Strict-Transport-Security: max-age=31536000; includeSubDomains
-[MISSING] Content-Security-Policy
-[OK] X-Content-Type-Options: nosniff
-[WEAK] X-Frame-Options: ALLOWALL
-```
-
-## Project Structure
-
-```text
-security-header-analysis/
-├── README.md
-├── requirements.txt
-└── <python_source_files>
-```
+The regression suite uses simulated DNS and sockets.
 
 ## Contributing
 
-Contributions are welcome.
-
-1. Fork the repo
-2. Create a feature branch
-3. Make your changes
-4. Open a pull request
-
-## License
-
-Add your preferred license information here (for example, MIT).
+1. Fork the repo.
+2. Create a feature branch.
+3. Make your changes.
+4. Open a pull request.
